@@ -28,14 +28,48 @@ let date = localDateStr();
 let timeStart = new Date().toTimeString().slice(0, 5);
 let timeEnd = '';
 let openMusclePicker = null; // exercise id
+let editingRef = null; // { id, index } while editing an existing session from History
+
+function resetDraft() {
+  exercises = [makeExercise()];
+  sessName = ''; notes = ''; timeEnd = '';
+  date = localDateStr();
+  timeStart = new Date().toTimeString().slice(0, 5);
+  editingRef = null;
+  openMusclePicker = null;
+}
+
+// True if there is an unsaved new workout in the form (so we can warn before replacing it).
+export function hasDraft() {
+  return !editingRef && exercises.some(e => e.name.trim());
+}
+
+// Load an existing session into the form so it can be edited and saved in place.
+export function editSession(session, index) {
+  editingRef = { id: session.id || null, index };
+  date = session.date || localDateStr();
+  sessName = session.name || '';
+  notes = session.notes || '';
+  timeStart = session.timeStart || '';
+  timeEnd = session.timeEnd || '';
+  exercises = (session.exercises || []).map(e => ({
+    id: e.id || uid(),
+    name: e.name || '',
+    muscle: e.muscle || 'Chest',
+    sets: (e.sets || []).map(st => ({ weight: st.weight ?? '', reps: st.reps ?? '', pr: !!st.pr, notes: st.notes || '' })),
+  }));
+  exercises.forEach(e => { if (!e.sets.length) e.sets.push(makeSet()); });
+  if (!exercises.length) exercises = [makeExercise()];
+  openMusclePicker = null;
+}
 
 export function render(container) {
   const today = new Date();
 
   container.innerHTML = `
     <div class="page-title-wrap" style="margin-bottom:16px;">
-      <h1 class="page-title">Today's Workout</h1>
-      <p class="page-sub">${today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
+      <h1 class="page-title">${editingRef ? 'Edit Workout' : "Today's Workout"}</h1>
+      <p class="page-sub">${editingRef ? 'Changing a saved session — remember to save' : today.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}</p>
     </div>
 
     <div class="card" style="margin-bottom:16px;">
@@ -69,8 +103,8 @@ export function render(container) {
 
     <div class="actions">
       <button id="add-ex" class="btn btn-ghost">+ Exercise</button>
-      <button id="save-log" class="btn btn-accent">💾 Save</button>
-      <button id="clear-log" class="btn btn-ghost">Clear</button>
+      <button id="save-log" class="btn btn-accent">${editingRef ? '💾 Save changes' : '💾 Save'}</button>
+      <button id="clear-log" class="btn btn-ghost">${editingRef ? 'Cancel' : 'Clear'}</button>
     </div>
   `;
 
@@ -87,6 +121,12 @@ export function render(container) {
 
   container.querySelector('#save-log').addEventListener('click', () => save(container));
   container.querySelector('#clear-log').addEventListener('click', () => {
+    if (editingRef) {
+      if (!window.confirm('Discard your changes to this workout?')) return;
+      resetDraft();
+      location.hash = 'history';
+      return;
+    }
     if (!window.confirm('This will clear the current workout.')) return;
     exercises = [makeExercise()];
     sessName = ''; notes = '';
@@ -300,6 +340,25 @@ async function save(container) {
   if (!validEx.length) { toast('Add at least one exercise'); return; }
 
   const sessions = [...DB.getSessions()];
+
+  if (editingRef) {
+    const idx = editingRef.id ? sessions.findIndex(x => x.id === editingRef.id) : editingRef.index;
+    if (idx < 0 || !sessions[idx]) { toast('Could not find that workout — it may have been deleted'); return; }
+    sessions[idx] = {
+      ...sessions[idx],
+      date, timeStart,
+      timeEnd: timeEnd || sessions[idx].timeEnd || '',
+      name: sessName || 'Workout', notes,
+      exercises: JSON.parse(JSON.stringify(validEx)),
+    };
+    await DB.setSessions(sessions);
+    await autoUpdatePRs(validEx);
+    toast('✅ Workout updated');
+    resetDraft();
+    location.hash = 'history';
+    return;
+  }
+
   const session = {
     id: uid(), date, timeStart,
     timeEnd: timeEnd || new Date().toTimeString().slice(0, 5),
